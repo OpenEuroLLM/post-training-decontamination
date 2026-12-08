@@ -1,3 +1,5 @@
+from hashlib import sha256
+
 from elasticsearch import Elasticsearch
 
 RETRIEVAL_POLICY = "prompt_sha256_v1"
@@ -6,7 +8,7 @@ PROMPT_SORT_MAPPING = {"type": "keyword", "doc_values": True}
 PROMPT_SORT = [{PROMPT_SORT_FIELD: "asc"}]
 
 
-def read_prompt_index(es: Elasticsearch, name: str) -> tuple[str, int | None, bool]:
+def read_prompt_index(es: Elasticsearch, name: str, revision: str | None = None) -> tuple[str, int | None, bool]:
     indices = es.indices.get(index=name)
     if set(indices) != {name}:
         raise ValueError(f"{name!r} must identify one concrete prompt index")
@@ -22,6 +24,9 @@ def read_prompt_index(es: Elasticsearch, name: str) -> tuple[str, int | None, bo
     ):
         raise ValueError(f"Index {name!r} uses a legacy schema. Build a fresh index with ds index.")
 
+    if meta.get("dataset_revision") != revision:
+        raise ValueError(f"Index {name!r} has a different dataset revision. Use a fresh index name.")
+
     settings = index["settings"]["index"]
     return settings["uuid"], meta.get("prompt_count"), settings.get("blocks", {}).get("write") == "true"
 
@@ -30,6 +35,7 @@ def build_default_index_name(
     path: str,
     subset: str | None,
     split: str,
+    revision: str | None = None,
 ) -> str:
     """
     Build a default index name based on the dataset path, subset, and split.
@@ -48,7 +54,8 @@ def build_default_index_name(
         str: The constructed index name.
     """
     subset = f"_{subset}" if subset else ""
-    return f"{path}{subset}_{split}_prompt_v1".replace("/", "_").lower()
+    suffix = f"_{sha256(revision.encode()).hexdigest()[:16]}" if revision else ""
+    return f"{path}{subset}_{split}_prompt_v1{suffix}".replace("/", "_").lower()
 
 
 def create_es_connection(

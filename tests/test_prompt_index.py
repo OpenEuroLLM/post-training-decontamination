@@ -65,8 +65,18 @@ class PromptIndexTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "legacy schema"):
             read_prompt_index(es, "legacy")
 
+    def test_wrong_dataset_revision_rejected(self):
+        es = Mock()
+        es.indices.get.return_value = {"training": {"mappings": {
+            "_meta": {"retrieval_policy": "prompt_sha256_v1", "dataset_revision": "old"},
+            "properties": {"prompt_sort_key": {"type": "keyword"}},
+        }}}
+        with self.assertRaisesRegex(ValueError, "different dataset revision"):
+            read_prompt_index(es, "training", "new")
+
     @unittest.skipUnless(os.getenv("DECONTAMINATION_TEST_ES_URL"), "requires disposable Elasticsearch")
     def test_top_k_is_identical_across_rebuilds(self):
+        revision = "frozen-revision"
         phrase = "alpha bravo charlie delta echo foxtrot golf hotel"
         rare = "another separate matching phrase over several other tokens"
         actions = [prompt_action(i // 2, i % 2, phrase) for i in range(24)]
@@ -81,7 +91,9 @@ class PromptIndexTest(unittest.TestCase):
                 name = f"prompt-sort-test-{uuid4().hex}"
                 try:
                     if docs is actions:
-                        config = DatasetConfig(None, None, "fixture", None, "train", index_name=name)
+                        config = DatasetConfig(
+                            None, None, "fixture", None, "train", index_name=name, revision=revision
+                        )
                         dataset = Dataset.from_dict({
                             "original_id": [i // 2 for i in range(len(docs))],
                             "message_position": [i % 2 for i in range(len(docs))],
@@ -95,10 +107,10 @@ class PromptIndexTest(unittest.TestCase):
                             index([config], batch_size=8)
                             self.assertEqual(load.call_count, 1)
                     else:
-                        create_index(es, name)
+                        create_index(es, name, revision)
                         helpers.bulk(es, docs, index=name)
-                        finish_prompt_index(es, name, len(actions))
-                    self.assertEqual(read_prompt_index(es, name)[1:], (len(actions), True))
+                        finish_prompt_index(es, name, len(actions), revision)
+                    self.assertEqual(read_prompt_index(es, name, revision)[1:], (len(actions), True))
                     with ThreadPoolExecutor(max_workers=2) as executor:
                         for batch_size in (1, 2):
                             hits = dict(_search_hits(

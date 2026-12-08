@@ -25,10 +25,11 @@ log = logging.getLogger(__name__)
 def create_index(
     es: Elasticsearch,
     name: str,
+    revision: str | None = None,
 ) -> None:
     log.info("Creating a new text index: %s", name)
     mappings = {
-        "_meta": {"retrieval_policy": RETRIEVAL_POLICY},
+        "_meta": {"retrieval_policy": RETRIEVAL_POLICY, "dataset_revision": revision},
         "properties": {
             "text": {"type": "text", "index": True},
             "original_id": {"type": "integer"},
@@ -60,6 +61,7 @@ def read_dataset(
     messages_field: str = "messages",
     query_filter: tuple[str, str] = ("role", "user"),
     query_field: str = "content",
+    revision: str | None = None,
 ) -> Dataset:
     ds = read_dataset_util(
         name,
@@ -67,6 +69,7 @@ def read_dataset(
         split,
         None,
         messages_field,
+        revision=revision,
     )
 
     return ds.map(
@@ -138,7 +141,9 @@ def prompt_action(row_id: int, position: int, text: str) -> dict:
     }
 
 
-def finish_prompt_index(es: Elasticsearch, name: str, expected: int) -> None:
+def finish_prompt_index(
+    es: Elasticsearch, name: str, expected: int, revision: str | None = None
+) -> None:
     refresh = es.indices.refresh(index=name)
     total = es.count(index=name)
     keyed = es.count(index=name, query={"exists": {"field": PROMPT_SORT_FIELD}})
@@ -150,7 +155,12 @@ def finish_prompt_index(es: Elasticsearch, name: str, expected: int) -> None:
             f"and {keyed['count']} sort keys. Rebuild under a fresh index name."
         )
     mapping = es.indices.put_mapping(
-        index=name, meta={"retrieval_policy": RETRIEVAL_POLICY, "prompt_count": expected}
+        index=name,
+        meta={
+            "retrieval_policy": RETRIEVAL_POLICY,
+            "dataset_revision": revision,
+            "prompt_count": expected,
+        },
     )
     if not mapping["acknowledged"]:
         raise RuntimeError(f"Completion metadata for {name!r} was not acknowledged")
@@ -177,13 +187,13 @@ def index(
     for dataset in expand_datasets(datasets):
         if not dataset.index_name:
             dataset.index_name = build_default_index_name(
-                dataset.path, dataset.subset, dataset.split
+                dataset.path, dataset.subset, dataset.split, dataset.revision
             )
 
         if not es.indices.exists(index=dataset.index_name):
-            create_index(es, dataset.index_name)
+            create_index(es, dataset.index_name, dataset.revision)
 
-        _, prompt_count, write_blocked = read_prompt_index(es, dataset.index_name)
+        _, prompt_count, write_blocked = read_prompt_index(es, dataset.index_name, dataset.revision)
         if write_blocked:
             if prompt_count is None:
                 raise RuntimeError(f"Index {dataset.index_name!r} is blocked and incomplete")
@@ -197,6 +207,7 @@ def index(
             dataset.messages_field,
             tuple(dataset.query_filter),
             dataset.query_field,
+            revision=dataset.revision,
         )
 
         index_dataset(
@@ -205,4 +216,4 @@ def index(
             dataset.index_name,
             batch_size,
         )
-        finish_prompt_index(es, dataset.index_name, len(ds))
+        finish_prompt_index(es, dataset.index_name, len(ds), dataset.revision)

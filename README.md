@@ -72,15 +72,19 @@ Image names in the Elasticsearch configs can use `{auto-arch}` for the OCI archi
 uv run ds index
 ```
 
-The datasets to be indexed are specified in `configs/datasets.yaml`.
-`subset` accepts a name, a list of names, or `null`.
+Configure the training datasets in `configs/datasets.yaml`.
 
 ```yaml
-- ...
-  path: <dataset_path>
-  subset: <subset>
-  split: <split>
-  ...
+- display_name: Dolci-Instruct-SFT             # Display label.
+  description: "Original Dolci Instruct SFT."  # Dataset description.
+  path: allenai/Dolci-Instruct-SFT             # Hugging Face dataset repository.
+  revision: <commit_sha>                       # Hub commit that pins the training data.
+  subset: default                              # One subset, a list, or null.
+  split: train                                 # Dataset split to index.
+  messages_field: messages                     # Column containing conversation turns.
+  query_filter: [role, user]                   # Keep turns whose role is user.
+  query_field: content                         # Message field containing the text to index.
+  index_name: null                             # Use the generated name, or set one for a single subset.
 ```
 
 ## 3. Find contaminated samples

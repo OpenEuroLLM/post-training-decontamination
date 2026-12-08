@@ -352,9 +352,9 @@ def search(
     for dataset in datasets:
         if not dataset.index_name:
             dataset.index_name = build_default_index_name(
-                dataset.path, dataset.subset, dataset.split
+                dataset.path, dataset.subset, dataset.split, dataset.revision
             )
-        uuid, count, write_blocked = read_prompt_index(es, dataset.index_name)
+        uuid, count, write_blocked = read_prompt_index(es, dataset.index_name, dataset.revision)
         if count is None or not write_blocked:
             raise ValueError(f"Index {dataset.index_name!r} is incomplete. Finish building it with ds index.")
         index_info[dataset.index_name] = uuid, count
@@ -397,6 +397,7 @@ def search(
                 dataset_path=dataset.path,
                 dataset_subset=dataset.subset,
                 dataset_split=dataset.split,
+                dataset_revision=dataset.revision,
                 dataset_query_filter=dataset.query_filter,
                 dataset_query_field=dataset.query_field,
                 benchmark_path=benchmark.path,
