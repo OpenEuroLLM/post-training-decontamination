@@ -75,9 +75,8 @@ uv run ds index
 The datasets to be indexed are specified in `configs/datasets.yaml`.
 `subset` accepts a name, a list of names, or `null`. Each selected subset is indexed and filtered separately.
 Set `index_name` only for an entry with a single subset. The default name ends in
-`_prompt_v1`. Build a fresh index from the frozen source rows when migrating a
-legacy index or changing the snapshot, row order, or message selection. Index builds
-use one writer per index. An interrupted build can be rerun against the same input.
+`_prompt_v1`. Use a separate index for each source snapshot, row order, or message
+selection. Use one writer per index. Rerun an interrupted build with the same input.
 Completed indexes are write-blocked.
 
 ```yaml
@@ -125,8 +124,7 @@ tokens.
 
 For an experiment, use a fresh directory, for example
 `uv run ds search --output-dir outputs/prompt-sha256-top10`. Resume uses the
-retrieval policy and Elasticsearch index UUID recorded in `summary.csv`. Use a
-fresh directory for a rebuilt index or when switching from historical results.
+retrieval policy and Elasticsearch index UUID recorded in `summary.csv`.
 Record the ordered source files and frozen benchmark prompts or revisions with the
 run. Custom bulk loaders can use `prompt_action` and `finish_prompt_index` from
 `decontamination.ds.index` to produce the same schema and finalize their index.
