@@ -20,7 +20,13 @@ from elasticsearch import Elasticsearch
 
 from .config import BenchmarkConfig, DatasetConfig, Result, expand_benchmarks, expand_datasets
 from .match_csv import prepare_matches
-from .util import build_default_index_name, create_es_connection
+from .util import (
+    PROMPT_SORT,
+    RETRIEVAL_POLICY,
+    build_default_index_name,
+    create_es_connection,
+    read_prompt_index,
+)
 
 log = logging.getLogger(__name__)
 
@@ -46,14 +52,14 @@ def _search_hits(
         if batch_size == 1:
             responses = [es.search(
                 index=index_name, search_type="query_then_fetch",
-                rest_total_hits_as_int=True, size=size, query=query(group[0]),
+                rest_total_hits_as_int=True, size=size, query=query(group[0]), sort=PROMPT_SORT,
             )]
         else:
             searches = []
             for ngram in group:
                 searches.extend((
                     {"search_type": "query_then_fetch"},
-                    {"size": size, "query": query(ngram)},
+                    {"size": size, "query": query(ngram), "sort": PROMPT_SORT},
                 ))
             options = {}
             if max_concurrent_searches is not None:
@@ -171,7 +177,7 @@ def ngram_match(
                     if collect_details:
                         for doc_id, matching_tokens in train_doc_matches.items():
                             query_string_match_tokens[doc_id].append(
-                                [query_string_tokens[t] for t in matching_tokens]
+                                [query_string_tokens[t] for t in sorted(matching_tokens)]
                             )
 
                 if matching_doc_ids:
@@ -194,7 +200,7 @@ def ngram_match(
                         on_match_scores(benchmark_row_id, row_scores)
                     if collect_details:
                         sorted_matches = sorted(
-                            aggregated_match_scores.items(), key=lambda item: item[1], reverse=True
+                            aggregated_match_scores.items(), key=lambda item: (-item[1], item[0])
                         )
                         output_data.append({
                             "query": query_strings,
@@ -333,15 +339,39 @@ def search(
         else TypedDataFrame.new(Result)
     )
 
-    summary_ids = {int(result.id) for result in df_results}
-    prepare_matches(matches_path, summary_ids)
-    next_id = max(summary_ids, default=-1) + 1
-    summary_tmp = summary_path.with_suffix(".tmp")
+    previous_results = list(df_results)
+    if any(result.retrieval_policy != RETRIEVAL_POLICY or not result.index_uuid
+           for result in previous_results):
+        raise ValueError("Existing output uses a different retrieval policy. Use a fresh output directory.")
 
     es = create_es_connection(connections_per_node=max(10, requests_in_flight))
 
     datasets = expand_datasets(datasets)
     benchmarks = expand_benchmarks(benchmarks)
+    index_info = {}
+    for dataset in datasets:
+        if not dataset.index_name:
+            dataset.index_name = build_default_index_name(
+                dataset.path, dataset.subset, dataset.split
+            )
+        uuid, count, write_blocked = read_prompt_index(es, dataset.index_name)
+        if count is None or not write_blocked:
+            raise ValueError(f"Index {dataset.index_name!r} is incomplete. Finish building it with ds index.")
+        index_info[dataset.index_name] = uuid, count
+
+        if any(
+            (result.dataset_path, result.dataset_subset, result.dataset_split)
+            == (dataset.path, dataset.subset, dataset.split)
+            and result.index_uuid != uuid
+            for result in previous_results
+        ):
+            raise ValueError(f"Index changed for {dataset.path!r}. Use a fresh output directory.")
+
+    summary_ids = {int(result.id) for result in previous_results}
+    prepare_matches(matches_path, summary_ids)
+    next_id = max(summary_ids, default=-1) + 1
+    summary_tmp = summary_path.with_suffix(".tmp")
+
     for dataset in datasets:
         log.info(
             bold("Processing dataset: %s (subset: %s, split: %s)..."),
@@ -349,12 +379,8 @@ def search(
             dataset.subset,
             dataset.split,
         )
-        if not dataset.index_name:
-            dataset.index_name = build_default_index_name(
-                dataset.path, dataset.subset, dataset.split
-            )
         log.info("- Using index name: %s", dataset.index_name)
-        dataset_num_docs = es.count(index=dataset.index_name)["count"]
+        index_uuid, dataset_num_docs = index_info[dataset.index_name]
         log.info("- Number of docs: %d", dataset_num_docs)
         log.info("-" * 60)
 
@@ -388,6 +414,8 @@ def search(
                 ngram_size=ngram_size,
                 match_threshold=match_threshold,
                 top_k=top_k,
+                retrieval_policy=RETRIEVAL_POLICY,
+                index_uuid=index_uuid,
             )
 
             if any(result.is_same_setup(other) for other in df_results):

@@ -1,6 +1,7 @@
 import json
 import logging
 from functools import partial
+from hashlib import sha256
 
 from datasets import Dataset
 from tqdm import tqdm
@@ -9,7 +10,14 @@ from decontamination.util import NUM_PROCESSES, read_dataset as read_dataset_uti
 from elasticsearch import Elasticsearch, helpers
 
 from .config import DatasetConfig, expand_datasets
-from .util import build_default_index_name, create_es_connection
+from .util import (
+    PROMPT_SORT_FIELD,
+    PROMPT_SORT_MAPPING,
+    RETRIEVAL_POLICY,
+    build_default_index_name,
+    create_es_connection,
+    read_prompt_index,
+)
 
 log = logging.getLogger(__name__)
 
@@ -20,9 +28,11 @@ def create_index(
 ) -> None:
     log.info("Creating a new text index: %s", name)
     mappings = {
+        "_meta": {"retrieval_policy": RETRIEVAL_POLICY},
         "properties": {
             "text": {"type": "text", "index": True},
             "original_id": {"type": "integer"},
+            PROMPT_SORT_FIELD: PROMPT_SORT_MAPPING,
         }
     }
     # The default analyzer is a "standard" analyzer which lowercases and splits tokens on all punctuation. This is not a great choice for math and
@@ -84,16 +94,18 @@ def map_dataset_batched(
 ) -> dict:
     new_indices = []
     new_batch = []
+    positions = []
     for idx, example in zip(indices, batch[messages_field]):
         if isinstance(example, str):
             example = json.loads(example)
 
-        for message in example:
+        for position, message in enumerate(example):
             if message[query_filter[0]] == query_filter[1]:
                 new_indices.append(idx)
+                positions.append(position)
                 new_batch.append(message[query_field])
 
-    return {"original_id": new_indices, "text": new_batch}
+    return {"original_id": new_indices, "message_position": positions, "text": new_batch}
 
 
 def index_dataset(
@@ -102,27 +114,49 @@ def index_dataset(
     index_name: str,
     batch_size: int = 1_000,
 ) -> None:
-    log.info("Indexing dataset text into Elasticsearch index: %s", index_name)
-    index_size = es.count(index=index_name)["count"]
-    log.info("Total number of documents in dataset (%s): %d", index_name, len(dataset))
-    log.info("Current number of documents in index (before indexing): %d", index_size)
-    log.info("Remaining documents to index: %d", len(dataset) - index_size)
-
-    if index_size >= len(dataset):
-        log.info(
-            "Index already contains all documents from the dataset. Skipping indexing."
+    for i in tqdm(range(0, len(dataset), batch_size), desc=f"Indexing {index_name}"):
+        batch = dataset[i : i + batch_size]
+        actions = (
+            prompt_action(row_id, position, text)
+            for row_id, position, text in zip(
+                batch["original_id"], batch["message_position"], batch["text"], strict=True
+            )
         )
-        return
+        helpers.bulk(es, actions, index=index_name)
 
-    with tqdm(total=len(dataset) - index_size, desc="Indexing dataset text") as pbar:
-        for i in range(index_size, len(dataset), batch_size):
-            batch = dataset[i : min(i + batch_size, len(dataset))]
-            actions = [
-                {"_source": {"text": text, "original_id": idx}}
-                for idx, text in zip(batch["original_id"], batch["text"])
-            ]
-            helpers.bulk(es, actions, index=index_name)
-            pbar.update(len(actions))
+
+def prompt_action(row_id: int, position: int, text: str) -> dict:
+    identity = f"{row_id}:{position}"
+    digest = sha256(identity.encode("utf-8")).hexdigest()
+    return {
+        "_id": identity,
+        "_source": {
+            "text": text,
+            "original_id": row_id,
+            PROMPT_SORT_FIELD: f"{digest}:{identity}",
+        },
+    }
+
+
+def finish_prompt_index(es: Elasticsearch, name: str, expected: int) -> None:
+    refresh = es.indices.refresh(index=name)
+    total = es.count(index=name)
+    keyed = es.count(index=name, query={"exists": {"field": PROMPT_SORT_FIELD}})
+    if any(response["_shards"]["failed"] for response in (refresh, total, keyed)):
+        raise RuntimeError(f"Shard failure while verifying prompt index {name!r}")
+    if total["count"] != expected or keyed["count"] != expected:
+        raise RuntimeError(
+            f"Index {name!r}: expected {expected} prompts, got {total['count']} documents "
+            f"and {keyed['count']} sort keys. Rebuild under a fresh index name."
+        )
+    mapping = es.indices.put_mapping(
+        index=name, meta={"retrieval_policy": RETRIEVAL_POLICY, "prompt_count": expected}
+    )
+    if not mapping["acknowledged"]:
+        raise RuntimeError(f"Completion metadata for {name!r} was not acknowledged")
+    block = es.indices.add_block(index=name, block="write")
+    if not block["acknowledged"] or not block["shards_acknowledged"]:
+        raise RuntimeError(f"Write block for {name!r} was not acknowledged by all shards")
 
 
 def index(
@@ -149,6 +183,13 @@ def index(
         if not es.indices.exists(index=dataset.index_name):
             create_index(es, dataset.index_name)
 
+        _, prompt_count, write_blocked = read_prompt_index(es, dataset.index_name)
+        if write_blocked:
+            if prompt_count is None:
+                raise RuntimeError(f"Index {dataset.index_name!r} is blocked and incomplete")
+            log.info("Reusing completed prompt index %s", dataset.index_name)
+            continue
+
         ds = read_dataset(
             dataset.path,
             dataset.subset,
@@ -164,4 +205,4 @@ def index(
             dataset.index_name,
             batch_size,
         )
-        es.indices.refresh(index=dataset.index_name)
+        finish_prompt_index(es, dataset.index_name, len(ds))

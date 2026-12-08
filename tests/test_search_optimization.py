@@ -20,6 +20,14 @@ class SearchOptimizationTest(unittest.TestCase):
         self.assertNotIn("max_concurrent_searches", es.msearch.call_args_list[0].kwargs)
         requests = es.msearch.call_args_list[0].kwargs["searches"]
         self.assertEqual([body["size"] for body in requests[1::2]], [10, 10])
+        self.assertEqual([body["sort"] for body in requests[1::2]], [[{"prompt_sort_key": "asc"}]] * 2)
+
+    def test_single_search_uses_same_sort(self):
+        es = Mock()
+        es.search.return_value = {"hits": {"hits": []}}
+        self.assertEqual(list(_search_hits(es, "index", ["a"], 10, 1)), [("a", [])])
+        self.assertEqual(es.search.call_args.kwargs["sort"], [{"prompt_sort_key": "asc"}])
+        self.assertEqual(es.search.call_args.kwargs["size"], 10)
 
     def test_concurrency_is_capped_by_batch_length(self):
         es = Mock()

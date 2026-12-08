@@ -73,8 +73,7 @@ uv run ds index
 ```
 
 The datasets to be indexed are specified in `configs/datasets.yaml`.
-`subset` accepts a name, a list of names, or `null`. Each selected subset is indexed and filtered separately.
-Set `index_name` only for an entry with a single subset.
+`subset` accepts a name, a list of names, or `null`.
 
 ```yaml
 - ...
@@ -90,36 +89,37 @@ Set `index_name` only for an entry with a single subset.
 uv run ds search
 ```
 
-The benchmarks to search are specified in `configs/benchmarks.yaml`.
-`subset` and `split` each accept a scalar or a list. The search runs every subset and split combination.
-Set `revision` to pin the Hub version. Use `is_chat: true` to extract user turns,
-`false` to search raw fields, or `null` to detect chat records automatically.
+Configure the benchmarks in `configs/benchmarks.yaml`. The search runs each subset and split combination.
 
 ```yaml
 - ...
-  path: <benchmark_path>
-  subset:
-    - en
-    - fr
-  split: test
-  query_fields:
-    - prompt
-  is_chat: false
-  revision: <commit_sha>
+  path: <benchmark_path>  # Benchmark dataset path.
+  subset: [en, fr]        # One subset, a list, or null.
+  split: test             # One split or a list.
+  query_fields: [prompt]  # Fields to search for overlap.
+  is_chat: false          # true extracts user turns, false uses raw fields, null autodetects.
+  revision: <commit_sha>  # Pins the Hugging Face dataset version.
 ```
 
-The search results are divided into two CSV files:
-1. `summary.csv`: a summary that includes the used configuration, the number of contaminated training rows, etc., for each training-benchmark pair. A training dataset may have multiple pairs, for each data (subset, split) pair has its own entry.
+Configure the search in `configs/ds/search.yaml`.
 
-2. `matches.csv`: the ids of the specific benchmark examples that matched with each training example.
+```yaml
+datasets: !include ../datasets.yaml      # Training datasets to search.
+benchmarks: !include ../benchmarks.yaml  # Benchmark prompts to query.
+ngram_size: 8                            # Tokens per n-gram.
+match_threshold: 0.5                     # Required benchmark token coverage (strictly greater than this value).
+top_k: 10                                # Maximum hits per n-gram, selected in a deterministic order.
+search_batch_size: 64                    # N-gram queries per request (1 uses individual searches).
+max_concurrent_searches: null            # Concurrent searches per batch (null uses Elasticsearch's default).
+prompt_batch_size: 1                     # Benchmark prompts grouped for search.
+requests_in_flight: 1                    # Maximum simultaneous HTTP requests.
+output_dir: outputs                      # Directory for the result CSVs.
+```
 
-The default policy uses 8-grams and up to 10 hits per n-gram. A row is flagged when shared
-n-grams cover strictly more than half the benchmark prompt's tokens.
+Search writes two files to `output_dir`:
 
-In `configs/ds/search.yaml`, `search_batch_size` controls n-gram queries per HTTP request
-(use 1 for individual requests), `prompt_batch_size` controls how many prompts can share a batch,
-and `requests_in_flight` limits concurrent HTTP requests. Set `max_concurrent_searches` to
-cap concurrent sub-searches per batch, or leave it `null` to use Elasticsearch's default.
+- `summary.csv` records the settings and contamination counts for each dataset–benchmark comparison.
+- `matches.csv` lists one row per flagged training–benchmark example pair. Each row contains the training and benchmark row IDs and the corresponding `summary.csv` ID.
 
 ## 4. Remove contaminated samples
 

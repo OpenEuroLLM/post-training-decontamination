@@ -1,5 +1,30 @@
 from elasticsearch import Elasticsearch
 
+RETRIEVAL_POLICY = "prompt_sha256_v1"
+PROMPT_SORT_FIELD = "prompt_sort_key"
+PROMPT_SORT_MAPPING = {"type": "keyword", "doc_values": True}
+PROMPT_SORT = [{PROMPT_SORT_FIELD: "asc"}]
+
+
+def read_prompt_index(es: Elasticsearch, name: str) -> tuple[str, int | None, bool]:
+    indices = es.indices.get(index=name)
+    if set(indices) != {name}:
+        raise ValueError(f"{name!r} must identify one concrete prompt index")
+
+    index = indices[name]
+    mapping = index["mappings"]
+    meta = mapping.get("_meta", {})
+    field = mapping.get("properties", {}).get(PROMPT_SORT_FIELD, {})
+    if (
+        meta.get("retrieval_policy") != RETRIEVAL_POLICY
+        or field.get("type") != "keyword"
+        or not field.get("doc_values", True)
+    ):
+        raise ValueError(f"Index {name!r} uses a legacy schema. Build a fresh index with ds index.")
+
+    settings = index["settings"]["index"]
+    return settings["uuid"], meta.get("prompt_count"), settings.get("blocks", {}).get("write") == "true"
+
 
 def build_default_index_name(
     path: str,
@@ -12,7 +37,7 @@ def build_default_index_name(
     - Start with the dataset path, replacing "/" with "_".
     - If a subset is provided, append "_{subset}" to the path.
     - Append "_{split}" to the path.
-    - Convert the entire string to lowercase.
+    - Append the prompt schema suffix and convert the string to lowercase.
 
     Args:
         path (str): The dataset path.
@@ -23,7 +48,7 @@ def build_default_index_name(
         str: The constructed index name.
     """
     subset = f"_{subset}" if subset else ""
-    return f"{path}{subset}_{split}".replace("/", "_").lower()
+    return f"{path}{subset}_{split}_prompt_v1".replace("/", "_").lower()
 
 
 def create_es_connection(

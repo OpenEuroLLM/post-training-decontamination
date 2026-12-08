@@ -1,7 +1,9 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock, patch
+from unittest.mock import patch
+
+import pandas as pd
 
 from datasets import Dataset
 
@@ -9,6 +11,7 @@ from decontamination.cli.util import _cast_value
 from decontamination.ds.config import (
     BenchmarkConfig,
     DatasetConfig,
+    Result,
     expand_benchmarks,
     expand_datasets,
 )
@@ -59,9 +62,8 @@ class ScanConfigTest(unittest.TestCase):
     @patch("decontamination.ds.search.ngram_match", return_value=([0], [], {}))
     @patch("decontamination.ds.search.read_dataset")
     @patch("decontamination.ds.search.create_es_connection")
-    def test_expanded_search_resumes_only_at_same_hit_limit(self, connect, load, match):
-        connect.return_value = Mock()
-        connect.return_value.count.return_value = {"count": 1}
+    @patch("decontamination.ds.search.read_prompt_index", return_value=("uuid", 1, True))
+    def test_expanded_search_resumes_only_at_same_hit_limit(self, read_index, connect, load, match):
         load.return_value = Dataset.from_dict({"question": ["fixture"]})
         dataset = DatasetConfig("local", None, "example/data", ["a", "b"], "train")
         benchmark = BenchmarkConfig(
@@ -72,3 +74,20 @@ class ScanConfigTest(unittest.TestCase):
             for hit_limit, calls in [(10, 4), (10, 4), (25, 8)]:
                 search([dataset], [benchmark], top_k=hit_limit, output_dir=Path(directory))
                 self.assertEqual(match.call_count, calls)
+
+            summary = Path(directory) / "summary.csv"
+            matches = Path(directory) / "matches.csv"
+            original = matches.read_bytes()
+            read_index.return_value = ("rebuilt-uuid", 1, True)
+            with self.assertRaisesRegex(ValueError, "Index changed"):
+                search([dataset], [benchmark], output_dir=Path(directory))
+            read_index.return_value = ("uuid", None, False)
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                search([dataset], [benchmark], output_dir=Path(directory))
+            historical = pd.read_csv(summary).drop(columns=["retrieval_policy", "index_uuid"])
+            historical.to_csv(summary, index=False)
+            self.assertIsNone(Result.from_row(historical.iloc[0]).retrieval_policy)
+            with self.assertRaisesRegex(ValueError, "different retrieval policy"):
+                search([dataset], [benchmark], output_dir=Path(directory))
+            self.assertEqual(matches.read_bytes(), original)
+            self.assertEqual(match.call_count, 8)
