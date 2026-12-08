@@ -157,6 +157,8 @@ class Result(TypedRow["Result"]):
     benchmark_is_chat: bool | None
     benchmark_revision: str | None
     top_k: int
+    retrieval_policy: str | None = None
+    index_uuid: str | None = None
 
     def from_row(row: pd.Series) -> "Result":
         values = {
@@ -203,6 +205,8 @@ class Result(TypedRow["Result"]):
             and self.benchmark_query_fields == other.benchmark_query_fields
             and self.benchmark_is_chat == other.benchmark_is_chat
             and self.benchmark_revision == other.benchmark_revision
+            and self.retrieval_policy == other.retrieval_policy
+            and self.index_uuid == other.index_uuid
             and self.top_k == other.top_k
             and self.ngram_size == other.ngram_size
             and self.match_threshold == other.match_threshold
