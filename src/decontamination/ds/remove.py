@@ -835,13 +835,16 @@ def remove(
         sys.exit(1)
 
     df = pd.read_csv(summary_path)
-    df_results = TypedDataFrame(df, Result)
-    results = list(df_results)
-    training_ids = load_training_ids(matches_path, {int(r.id) for r in results})
-
+    all_results = list(TypedDataFrame(df, Result))
     datasets = expand_datasets(datasets)
     benchmarks = expand_benchmarks(benchmarks)
+    sources = {(ds.path, ds.revision) for ds in datasets}
+    results = [
+        r for r in all_results
+        if (r.dataset_path, r.dataset_revision) in sources
+    ]
     validate_results(results, datasets, benchmarks)
+    training_ids = load_training_ids(matches_path, {int(r.id) for r in all_results})
 
     os.makedirs(output_dir, exist_ok=True)
 
@@ -854,7 +857,18 @@ def remove(
         dataset_name = build_dataset_name(path)
         output_path = output_dir / dataset_name
 
+        revisions = {ds.revision for ds in path_datasets}
+        if len(revisions) != 1:
+            raise ValueError(f"Use one source revision per dataset output for {path!r}")
+        revision = revisions.pop()
         existing_local = load_existing_decontaminated_local(output_path)
+        info_path = output_path / "decontamination_info.json"
+        if existing_local:
+            previous_revision = (
+                json.loads(info_path.read_text()).get("source_revision") if info_path.exists() else None
+            )
+            if previous_revision != revision:
+                raise ValueError(f"Output {output_path} has a different source revision. Use a fresh output directory.")
         subset_for_config: dict[str, str | None] = dict(
             load_subset_for_hub_config_map(output_path) or {}
         )
@@ -914,6 +928,7 @@ def remove(
                 ds_config.subset,
                 split=ds_config.split,
                 messages_field=ds_config.messages_field,
+                revision=ds_config.revision,
             )
             filtered = full_ds.filter(
                 lambda _, idx: idx not in ids_to_remove,
@@ -961,7 +976,7 @@ def remove(
         decontamination_info = build_decontamination_info(
             path, benchmarks, decontamination_stats, results
         )
-        info_path = output_path / "decontamination_info.json"
+        decontamination_info["source_revision"] = revision
         with open(info_path, "w") as f:
             json.dump(decontamination_info, f, indent=2)
 

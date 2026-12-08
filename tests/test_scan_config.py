@@ -46,6 +46,21 @@ class ScanConfigTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             _prompt_text("Plain prompt", True)
 
+    @patch("decontamination.util.load_dataset")
+    def test_training_dataset_load_passes_revision(self, loader):
+        from decontamination.ds.index import read_dataset as read_training_dataset
+        from decontamination.ds.util import build_default_index_name
+
+        loader.return_value = Dataset.from_list([{
+            "messages": [{"role": "user", "content": "question"}],
+        }])
+        read_training_dataset("example/data", "default", "train", revision="fixed-commit")
+        self.assertEqual(loader.call_args.kwargs["revision"], "fixed-commit")
+        self.assertNotEqual(
+            build_default_index_name("example/data", "default", "train", "fixed-commit"),
+            build_default_index_name("example/data", "default", "train"),
+        )
+
     @patch("decontamination.ds.search.load_dataset")
     def test_chat_loading(self, loader):
         loader.return_value = Dataset.from_list([{

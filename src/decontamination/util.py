@@ -100,6 +100,7 @@ def read_dataset(
     split: str,
     data_files: list[str] | None = None,
     messages_field: str = "messages",
+    revision: str | None = None,
 ) -> Dataset:
     log.info("Loading dataset: %s, subset: %s, split: %s", name, subset, split)
     ds = load_dataset(
@@ -107,6 +108,7 @@ def read_dataset(
         subset,
         split=split,
         data_files=data_files,
+        revision=revision,
     )
     log.info("Loaded dataset: %s", ds)
     log.info("\tColumns: %s", ds.column_names)

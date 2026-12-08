@@ -38,6 +38,7 @@ class DatasetConfig:
     query_filter: tuple[str, str] = ("role", "user")
     query_field: str = "content"
     index_name: str | None = None
+    revision: str | None = None
 
 
 @dataclass
@@ -159,6 +160,7 @@ class Result(TypedRow["Result"]):
     top_k: int
     retrieval_policy: str | None = None
     index_uuid: str | None = None
+    dataset_revision: str | None = None
 
     def from_row(row: pd.Series) -> "Result":
         values = {
@@ -197,6 +199,7 @@ class Result(TypedRow["Result"]):
             self.dataset_path == other.dataset_path
             and self.dataset_subset == other.dataset_subset
             and self.dataset_split == other.dataset_split
+            and self.dataset_revision == other.dataset_revision
             and self.dataset_query_filter == other.dataset_query_filter
             and self.dataset_query_field == other.dataset_query_field
             and self.benchmark_path == other.benchmark_path
